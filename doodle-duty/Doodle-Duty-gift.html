@@ -57,6 +57,14 @@ body[data-scene="arcade"] #mute { --btn-bg: var(--cream); }
   .pad button { min-height: 72px; }
 }
 .group { display: none; justify-content: space-between; align-items: flex-end; gap: 8px; }
+/* 320 px phones: the slider and the d-pad give up width before anything spills sideways */
+.group > .cluster.l { flex: 1 1 auto; min-width: 0; }
+.aim { display: flex; flex: 1 1 auto; align-items: center; gap: 6px; min-width: 0; max-width: 320px; }
+#aim { flex: 1 1 auto; min-width: 0; width: 100%; }
+@media (max-width: 359px) {
+  button.act, #b-retry, #b-bretry, #b-restart, #b-again, #b-start { min-width: 100px; }
+  .pad { grid-template-columns: repeat(3, minmax(52px, 1fr)); }
+}
 body[data-scene="title"] .group[data-for="title"],
 body[data-scene="yard"] .group[data-for="yard"],
 body[data-scene="bathroom"] .group[data-for="bathroom"],
