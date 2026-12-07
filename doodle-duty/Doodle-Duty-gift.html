@@ -220,13 +220,22 @@ const TUNING = {
   round2: {
     launch: [58, 126], floorY: 160,
     towers: [
-      { body: [154, 50, 26, 120], handle: [151, 86], roll: [13, 11] },
-      { body: [284, 73, 30, 97], handle: [286, 70], roll: [15, 11] },
+      { body: [154, 50, 26, 120], handle: [151, 86], rollStep: 14 },
+      { body: [284, 73, 30, 97], handle: [286, 70], rollStep: 14 },
     ],
     speed: 200, gravity: 130, catchR: 6, substeps: 2,
     aimMin: 15, aimMax: 72, aimStart: 40,
     guideTime: 0.35, guideEvery: 2,
     topple: 0.6, clinkGap: 0.12, resolveDelay: 0.6, trailLen: 48, dogX: 59, dogY: 161,
+    bits: 24, bitsHit: 5, bitsLand: 2, bitLife: 0.5, spin: 12, squash: [1, 1, 1, 1, 0, -1, -1, -1],
+    // topple: every roll is a box in a small rigid-body world (mass, spin, friction, bounce, stacking).
+    // the streamer pulls the lever roll toward the launcher for a moment; gravity and contact do the rest
+    phys: {
+      gravity: 700, substeps: 2, iterations: 10, bias: 0.2, slop: 0.5, friction: 0.7, floorFriction: 0.7,
+      restitution: 0.25, bounceV: 60, box: [13, 13], mass: 1, jitter: 0.4,
+      yank: 1600, lean: 0.6, tug: 0.35, yankTime: 0.2, bitsV: 110, thumpV: 50, thumpGap: 0.15, sleepV: 3, sleepW: 0.15, sleepTime: 0.4,
+      ribbonGravity: 500, rotSteps: 32,
+    },
   },
   walkoff: { turn: 0.5, exitPad: 0.5 },
   gift: { hold: 2.6 },
@@ -256,6 +265,8 @@ const PAL = {
     core: '#8f7aa8', gold: '#e3b23c', goldLight: '#f6d77a', paper: '#fffdf4',
   },
   card: { paper: '#fdf3dc', grid: '#efdfbf' },
+  // toilet paper, from the paper reference sheet's palette
+  tp: { white: '#ffffff', mist: '#e5e9ee', shade: '#bdc4ce', grey: '#9aa2af', core: '#7b6d53', coreDark: '#463925', slate: '#55606f', line: '#21252e' },
   arcade: {
     soil: '#1f1712', soilLine: '#3a2a1e', neon: '#e15ad6', lime: '#a8e24f', limeDark: '#5f9a30', pebble: '#8b5a34',
     pebbleLight: '#b9834e', wood: '#8b5a34', woodDark: '#5e3a20', garden: '#4e7d33', gardenLight: '#62953f',
@@ -891,10 +902,43 @@ function refSprite(name, patch) {
 }
 function setPx(rows, x, y, ch) { rows[y] = rows[y].slice(0, x) + ch + rows[y].slice(x + 1); }
 
-const INK = { k: Y.ink, f: B.paper, s: B.shade, l: Y.grass, d: Y.deepGrass };
+const INK = { k: Y.ink, l: Y.grass, d: Y.deepGrass };
+const TPC = { 0: PAL.tp.white, 1: PAL.tp.mist, 2: PAL.tp.shade, 3: PAL.tp.grey, 4: PAL.tp.core, 5: PAL.tp.coreDark, 7: PAL.tp.slate, 8: PAL.tp.line };
+// upright roll for the towers (15 x 19): core in the top ellipse, a perforation seam, shade on the right
+const ROLL_UP = [
+  '....8888888....', '..88000000088..', '.8100555550018.', '810005444500018', '810000555000018',
+  '821000000000128', '822111111111228', '811000000002238', '811000000202238', '811000000202238',
+  '811000000002238', '811000000202238', '811000000202238', '811000000002238', '811000000202238',
+  '811000000202238', '821000000022338', '.8821111122238.', '...888888888...'];
+// the flying roll, side on (11 x 11); turned in 90 degree steps while it spins
+const ROLL_SIDE = ['.....88888.....', '...880000088...', '..80011111008..', '.8001000000028.', '.8110077700228.', '801007555700238', '801075554470238', '801075544470238', '801075444470238', '801007444700238', '.8000077700238.', '.8002000002338.', '..82222222338..', '...883333388...', '.....88888.....'];
+// pre-rotated copies of a sprite about a pivot, nearest-neighbour, so a tumbling roll stays pixel art
+function bakeRot(src, px, py, steps) {
+  const r = Math.max(Math.hypot(px, py), Math.hypot(src.width - px, py), Math.hypot(px, src.height - py), Math.hypot(src.width - px, src.height - py));
+  const S = 2 * Math.ceil(r + 1), frames = [];
+  for (let k = 0; k < steps; k++) {
+    const c = makeCanvas(S, S), g = c.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.translate(S / 2, S / 2); g.rotate(k * 2 * Math.PI / steps); g.drawImage(src, -px, -py);
+    frames.push(c);
+  }
+  return { frames, half: S / 2, steps };
+}
+function drawRot(g, rot, x, y, ang) {
+  const k = ((Math.round(ang / (2 * Math.PI) * rot.steps) % rot.steps) + rot.steps) % rot.steps;
+  g.drawImage(rot.frames[k], Math.round(x) - rot.half, Math.round(y) - rot.half);
+}
+function quarterTurns(src) {
+  return [0, 1, 2, 3].map((q) => {
+    const c = q % 2 ? makeCanvas(src.height, src.width) : makeCanvas(src.width, src.height), g = c.getContext('2d');
+    g.translate(c.width / 2, c.height / 2); g.rotate(q * Math.PI / 2); g.drawImage(src, -src.width / 2, -src.height / 2);
+    return c;
+  });
+}
 const SPR = {
-  roll: { n: mapCanvas(['.kkkk.', 'kffffk', 'kfssfk', 'kfssfk', 'kffffk', '.kkkk.'], INK) },
-  rollSide: { n: mapCanvas(['.kkkkkk.', 'kfffffsk', 'kfffffsk', 'kfffffsk', 'kfffffsk', '.kkkkkk.'], INK) },
+  rollUp: { n: mapCanvas(ROLL_UP, TPC) },
+  roll: { n: mapCanvas(ROLL_SIDE, TPC) },
+  bit: { n: mapCanvas(['.2.', '201', '.2.'], TPC) },
   clump: { n: mapCanvas(['.l.d.', 'ldldl', '.ddd.'], INK) },
   clumpSquash: { n: mapCanvas(['l.d.l.', 'ldldld'], INK) },
   blade: { n: mapCanvas(['..l', '.ll', '.l.', 'l..'], INK) },
@@ -1004,33 +1048,37 @@ function bakeBathroom() {
   return c;
 }
 
-// one upright paper roll: ink outline, lilac shade on the right, the core showing on top
-function drawRoll(g, x, y, w, h, top) {
-  g.fillStyle = Y.ink;
-  g.fillRect(x + 1, y, w - 2, h); g.fillRect(x, y + 1, w, h - 2);
-  g.fillStyle = B.paper; g.fillRect(x + 1, y + 1, w - 2, h - 2);
-  g.fillStyle = B.shade; g.fillRect(x + w - 4, y + 1, 3, h - 2);
-  if (top) {
-    g.fillStyle = B.shade; g.fillRect(x + 2, y + 1, w - 4, 3);
-    g.fillStyle = B.core; g.fillRect(x + (w >> 1) - 2, y + 2, 4, 1);
-  } else {
-    g.fillStyle = B.shade; g.fillRect(x + 1, y + 1, w - 2, 1);
-  }
-}
 function bakeTower(i) {
   const T = TUNING.round2.towers[i], [bx, by, bw] = T.body, floor = TUNING.round2.floorY;
   const h = floor - by, pad = 10;
   const c = makeCanvas(bw + pad * 2, h + pad * 2), g = c.getContext('2d');
-  const [rw, rh] = T.roll;
-  const cols = Math.round(bw / rw), rows = Math.ceil(h / rh);
+  // rolls stand in two columns; each roll sits on the one below and hides its top
+  const roll = SPR.rollUp.n, rw = roll.width, rh = roll.height;
+  const colStep = Math.round(bw / 2), rows = Math.max(2, Math.round((h - rh) / T.rollStep) + 1), rowStep = (h - rh) / (rows - 1);
+  const slots = [];
   for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const yy = pad + h - (row + 1) * rh, top = Math.max(yy, pad);
-      drawRoll(g, pad + col * rw, top, rw, yy + rh - top, row === rows - 1);
+    const yy = Math.round(pad + h - rh - row * rowStep);
+    for (let col = 1; col >= 0; col--) {
+      g.drawImage(roll, pad + col * colStep, yy);
+      // the physics box is the visible barrel of the roll; its top rim hides behind the roll above
+      slots.push({ cx: bx + col * colStep + rw / 2, cy: by - pad + yy + rh - rowStep / 2 });
     }
   }
-  // gold flush lever centred on T.handle, sticking out toward the dog
-  const hx = T.handle[0] - bx + pad, hy = T.handle[1] - by + pad;
+  // gold flush lever centred on T.handle, sticking out toward the dog; its own canvas so it can fall with a roll
+  const hc = makeCanvas(c.width, c.height);
+  drawLever(hc.getContext('2d'), i, T.handle[0] - bx + pad, T.handle[1] - by + pad, pad);
+  g.drawImage(hc, 0, 0);
+  // the lever rides the roll nearest to it
+  let anchor = 0;
+  slots.forEach((sl, k) => { if (Math.hypot(sl.cx - T.handle[0], sl.cy - T.handle[1]) < Math.hypot(slots[anchor].cx - T.handle[0], slots[anchor].cy - T.handle[1])) anchor = k; });
+  // lever + the caught roll, cut out and pre-rotated about the anchor roll's centre
+  const [hx, hy] = T.handle, side = SPR.roll.n, crop = makeCanvas(28, 20), cg = crop.getContext('2d'), cx0 = hx - 10, cy0 = hy - 10;
+  cg.drawImage(hc, bx - pad - cx0, by - pad - cy0);
+  cg.drawImage(side, hx - cx0 - (side.width >> 1), hy - cy0 - (side.height >> 1));
+  const lever = bakeRot(crop, slots[anchor].cx - cx0, slots[anchor].cy - cy0, TUNING.round2.phys.rotSteps);
+  return { c, ox: bx - pad, oy: by - pad, pad, slots, anchor, lever, rowStep };
+}
+function drawLever(g, i, hx, hy, pad) {
   g.fillStyle = Y.ink;
   if (i === 0) {
     g.fillRect(hx, hy - 2, pad - hx + pad + 1, 5);
@@ -1042,7 +1090,6 @@ function bakeTower(i) {
     g.fillStyle = B.gold; g.fillRect(hx - 3, hy - 3, 6, 6); g.fillRect(hx + 2, hy + 2, 3, 2);
     g.fillStyle = B.goldLight; g.fillRect(hx - 2, hy - 2, 2, 2);
   }
-  return { c, ox: bx - pad, oy: by - pad, pad };
 }
 
 // arcade tiles, 12 x 12, after the poo pile concept sheet
@@ -1090,6 +1137,8 @@ function bakeAll() {
   ART.yard = bakeYard();
   ART.bath = bakeBathroom();
   ART.towers = [bakeTower(0), bakeTower(1)];
+  ART.rollSpin = quarterTurns(SPR.roll.n);
+  { const u = SPR.rollUp.n; ART.rollRot = bakeRot(u, u.width / 2, u.height - TUNING.round2.phys.box[1] / 2, TUNING.round2.phys.rotSteps); }
   ART.tiles = bakeTiles();
   ART.arcade = bakeArcade();
   ART.flower = mapCanvas(FLOWER_MAP, { p: A.neon, y: A.petal, g: A.lime });
@@ -1410,10 +1459,17 @@ ENTER.bathroom = (opts) => {
   S.run.earned = rolls;
   const prevAngle = S.bath ? S.bath.angle : R2.aimStart;
   S.bath = {
-    phase: 'aim', angle: opts.angle != null ? opts.angle : prevAngle, rolls, towers: R2.towers.map(() => ({ up: true, fallT: -1, clinks: 0 })),
+    phase: 'aim', angle: opts.angle != null ? opts.angle : prevAngle, rolls, towers: R2.towers.map(() => ({ up: true, fallT: -1, clinks: 0, bodies: null, wall: null, ribbon: null, ribbonN: 0 })),
     roll: { x: 0, y: 0, vx: 0, vy: 0, unspooled: false, state: 'none', t: 0, trail: new Float32Array(R2.trailLen * 2), trailN: 0, trailHead: 0, caught: -1 },
     resolveT: 0, shots: 0, lastResult: null,
+    bits: Array.from({ length: R2.bits }, () => ({ on: false, x: 0, y: 0, vx: 0, vy: 0, t: 0 })),
   };
+  // the physics world: floor, side walls, and each standing tower as one solid block until it falls
+  const W = S.bath.world = physWorld(), P = R2.phys;
+  physAdd(W, physBody(160, R2.floorY + 50, 1000, 100, 0, P.floorFriction));
+  physAdd(W, physBody(-20, 90, 40, 400, 0, P.friction));
+  physAdd(W, physBody(340, 90, 40, 400, 0, P.friction));
+  R2.towers.forEach((T, i) => { const [x, y, w, h] = T.body; S.bath.towers[i].wall = physAdd(W, physBody(x + w / 2, y + h / 2, w, h, 0, P.friction)); });
   dogPlace(R2.dogX, R2.dogY, 1); dogSet('aim');
   $('aim').value = String(Math.round(S.bath.angle));
   $('b-fire').hidden = false; $('b-bretry').hidden = true; $('b-fire').textContent = 'fire';
@@ -1430,7 +1486,7 @@ function fireOrUnspool() {
   if (b.phase === 'aim' && b.rolls > 0) {
     const a = b.angle * Math.PI / 180, r = b.roll;
     r.x = R2.launch[0]; r.y = R2.launch[1]; r.vx = R2.speed * Math.cos(a); r.vy = -R2.speed * Math.sin(a);
-    r.unspooled = false; r.state = 'flight'; r.t = 0; r.trailN = 0; r.trailHead = 0; r.caught = -1;
+    r.unspooled = false; r.state = 'flight'; r.t = 0; r.squash = 0; r.trailN = 0; r.trailHead = 0; r.caught = -1;
     b.rolls--; b.phase = 'flight'; b.shots++;
     $('b-fire').textContent = 'unspool';
     sfx('fire'); dogSet('snap', TUNING.dog.snap, 'aim');
@@ -1441,6 +1497,16 @@ function fireOrUnspool() {
     if (!ahead) { logEvent({ t: 'unspool-late' }); return; }
     r.unspooled = true; sfx('unspool');
     logEvent({ t: 'unspool', x: Math.round(r.x) });
+  }
+}
+// a few loose squares of paper that fly off an impact; pooled, never allocated mid-shot
+function paperBits(x, y, n, dir) {
+  for (const p of S.bath.bits) {
+    if (n <= 0) break;
+    if (p.on) continue;
+    p.on = true; p.t = 0; p.x = x; p.y = y;
+    p.vx = dir * (20 + rand() * 40) + (rand() * 2 - 1) * 15; p.vy = -(30 + rand() * 50);
+    n--;
   }
 }
 function pushTrail(r) {
@@ -1460,7 +1526,7 @@ function rollStep(b, h) {
     const [hx, hy] = R2.towers[i].handle;
     if (Math.hypot(r.x - hx, r.y - hy) <= R2.catchR) {
       if (r.unspooled) { catchTower(i); return; }
-      r.state = 'drop'; r.vx = -r.vx * 0.25; r.vy = 0; sfx('clink');
+      r.state = 'drop'; r.vx = -r.vx * 0.25; r.vy = 0; sfx('clink'); paperBits(r.x, r.y, R2.bitsHit, -1);
       logEvent({ t: 'clonk', tower: i });
       b.lastResult = 'clonk';
       return;
@@ -1470,7 +1536,7 @@ function rollStep(b, h) {
     if (!b.towers[i].up) continue;
     const [tx, ty, tw, th] = R2.towers[i].body;
     if (r.x >= tx && r.x <= tx + tw && r.y >= ty && r.y <= ty + th) {
-      r.state = 'drop'; r.vx = -r.vx * 0.2; r.vy = 0; sfx('clink');
+      r.state = 'drop'; r.vx = -r.vx * 0.2; r.vy = 0; sfx('clink'); paperBits(r.x, r.y, R2.bitsHit, -1);
       logEvent({ t: 'body', tower: i }); b.lastResult = 'body';
       return;
     }
@@ -1480,14 +1546,27 @@ function rollStep(b, h) {
 function catchTower(i) {
   const b = S.bath, r = b.roll;
   r.state = 'caught'; r.caught = i; r.x = R2.towers[i].handle[0]; r.y = R2.towers[i].handle[1];
-  b.towers[i].up = false; b.towers[i].fallT = 0; b.towers[i].clinks = 0;
+  const st = b.towers[i];
+  st.up = false; st.fallT = 0; st.clinks = 0;
+  // the block becomes loose rolls
+  const W = b.world, P = R2.phys;
+  physRemove(W, st.wall); st.wall = null;
+  st.bodies = ART.towers[i].slots.map((sl) => physAdd(W, physBody(sl.cx + (rand() * 2 - 1) * P.jitter, sl.cy, P.box[0], P.box[1], P.mass, P.friction)));
+  W.asleep = false; W.still = 0;
+  // the streamer stays with this tower after the shot ends: oldest point first, ending at the handle
+  const n = R2.trailLen; st.ribbonN = r.trailN; st.ribbon = new Float32Array(r.trailN * 2);
+  for (let k = 0; k < r.trailN; k++) {
+    const idx = ((r.trailHead - r.trailN + k) % n + n) % n;
+    st.ribbon[k * 2] = r.trail[idx * 2]; st.ribbon[k * 2 + 1] = r.trail[idx * 2 + 1];
+  }
   b.phase = 'topple'; S.hitstop = TUNING.feel.hitstopTopple;
   logEvent({ t: 'topple', tower: i });
 }
 function resolveShot(kind) {
   const b = S.bath;
   if (b.phase !== 'flight') return;
-  b.roll.state = 'rest'; b.phase = 'resolve'; b.resolveT = 0;
+  b.roll.state = 'rest'; b.roll.squash = R2.squash.length; b.phase = 'resolve'; b.resolveT = 0;
+  paperBits(b.roll.x, R2.floorY - 4, 3, 1);
   logEvent({ t: 'miss', kind: b.lastResult || kind });
   setMsg(b.lastResult === 'clonk' ? 'bare roll. no grip.' : b.lastResult === 'body' ? 'clink. wrong part of the tower.' : 'missed.');
   b.lastResult = null;
@@ -1513,6 +1592,14 @@ function updateBath(dt) {
       T.clinks++;
     }
   }
+  if (r.squash > 0) r.squash--;
+  if (b.towers.some(t => t.bodies)) updateWorld(b, dt);
+  for (const p of b.bits) {
+    if (!p.on) continue;
+    p.t += dt; p.vy += R2.gravity * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.y > R2.floorY - 1) { p.y = R2.floorY - 1; p.vx *= 0.5; p.vy = 0; }
+    if (p.t >= R2.bitLife) p.on = false;
+  }
   if (b.phase === 'topple') {
     const T = b.towers[r.caught];
     if (T.fallT >= R2.topple + 3 * R2.clinkGap) { b.phase = 'resolve'; b.resolveT = 0; r.state = 'rest'; setMsg('tower down.'); }
@@ -1529,6 +1616,171 @@ function updateBath(dt) {
     }
   }
 }
+function updateWorld(b, dt) {
+  const W = b.world, P = R2.phys;
+  if (W.asleep) return;
+  const h = dt / P.substeps;
+  for (let k = 0; k < P.substeps; k++) {
+    // the streamer tugs the lever roll toward the launcher, at the lever, for a moment after the catch
+    b.towers.forEach((st, i) => {
+      if (!st.bodies || st.fallT > P.yankTime) return;
+      // the paper tips the whole stack: each roll is pulled harder the higher it sits (the stack leans as one
+      // piece first, then gravity and contact take over); the lever roll also takes the tug at the lever itself
+      const k = ART.towers[i].anchor, an = st.bodies[k], [hx, hy] = handleWorld(i, an);
+      let dx = R2.launch[0] - hx, dy = R2.launch[1] - hy; const m = Math.hypot(dx, dy) || 1; dx /= m; dy /= m;
+      const H = R2.floorY - R2.towers[i].body[1];
+      for (const o of st.bodies) {
+        const u = Math.max(0, (R2.floorY - o.y) / H), f = P.yank * P.lean * u * u;
+        o.vx += dx * f * o.im * h; o.vy += dy * f * o.im * h;
+      }
+      const fx = dx * P.yank * P.tug, fy = dy * P.yank * P.tug;
+      an.vx += fx * an.im * h; an.vy += fy * an.im * h; an.w += an.iI * ((hx - an.x) * fy - (hy - an.y) * fx) * h;
+    });
+    W.time += h;
+    physStep(W, h, P, (o, other, vn, x, y) => onImpact(W, o, other, vn, x, y));
+  }
+  // the world sleeps once every roll has been still for a moment
+  const moving = W.bodies.some(o => o.im > 0 && (Math.hypot(o.vx, o.vy) > P.sleepV || Math.abs(o.w) > P.sleepW));
+  W.still = moving ? 0 : W.still + dt;
+  if (W.still >= P.sleepTime) { W.asleep = true; for (const o of W.bodies) { o.vx = 0; o.vy = 0; o.w = 0; } }
+}
+function onImpact(W, o, other, vn, x, y) {
+  const P = R2.phys;
+  if (vn < P.thumpV || W.time - o.thumpT < P.thumpGap) return;
+  o.thumpT = W.time;
+  sfxPitched('thump', Math.min(1.3, 0.8 + vn / 600));
+  // a hard first landing on the floor knocks a little paper loose
+  if (!o.landed && other.im === 0 && vn >= P.bitsV) { o.landed = true; paperBits(x, y - 2, R2.bitsLand, o.vx < 0 ? -1 : 1); }
+}
+// where the lever sits now: the anchor roll carries it
+function handleWorld(i, o) {
+  const sl = ART.towers[i].slots[ART.towers[i].anchor], [hx, hy] = R2.towers[i].handle;
+  const dx = hx - sl.cx, dy = hy - sl.cy, c = Math.cos(o.a), sn = Math.sin(o.a);
+  return [o.x + dx * c - dy * sn, o.y + dx * sn + dy * c];
+}
+
+// ---------------------------------------------------------------- tiny rigid-body world
+// oriented boxes with sequential impulses, warm starting, coulomb friction and a little bounce,
+// after Erin Catto's box2d-lite. units are world pixels and seconds; a mass of 0 is static
+function physWorld() { return { bodies: [], arbs: new Map(), nextId: 1, still: 0, asleep: false, time: 0 }; }
+function physBody(x, y, w, h, mass, friction) {
+  const o = { id: 0, x, y, a: 0, vx: 0, vy: 0, w: 0, hx: w / 2, hy: h / 2, im: 0, iI: 0, mu: friction, landed: false, thumpT: -9 };
+  if (mass > 0) { o.im = 1 / mass; o.iI = 12 / (mass * (w * w + h * h)); }
+  return o;
+}
+function physAdd(W, o) { o.id = W.nextId++; W.bodies.push(o); return o; }
+function physRemove(W, o) {
+  W.bodies.splice(W.bodies.indexOf(o), 1);
+  for (const k of [...W.arbs.keys()]) { const a = W.arbs.get(k); if (a.A === o || a.B === o) W.arbs.delete(k); }
+}
+const CLIP_A = [], CLIP_B = [], CONTACTS = [];
+function clipSegment(out, v, nx, ny, off) {
+  out.length = 0;
+  const d0 = nx * v[0] + ny * v[1] - off, d1 = nx * v[2] + ny * v[3] - off;
+  if (d0 <= 0) out.push(v[0], v[1]);
+  if (d1 <= 0) out.push(v[2], v[3]);
+  if (d0 * d1 < 0) { const t = d0 / (d0 - d1); out.push(v[0] + t * (v[2] - v[0]), v[1] + t * (v[3] - v[1])); }
+  return out.length / 2;
+}
+// the edge of box o (cos c, sin s) that faces most against direction (fx, fy)
+function incidentEdge(o, c, s, fx, fy) {
+  const nx = -(c * fx + s * fy), ny = -(-s * fx + c * fy), hx = o.hx, hy = o.hy;
+  let x0, y0, x1, y1;
+  if (Math.abs(nx) > Math.abs(ny)) {
+    if (nx > 0) { x0 = hx; y0 = -hy; x1 = hx; y1 = hy; } else { x0 = -hx; y0 = hy; x1 = -hx; y1 = -hy; }
+  } else if (ny > 0) { x0 = hx; y0 = hy; x1 = -hx; y1 = hy; } else { x0 = -hx; y0 = -hy; x1 = hx; y1 = -hy; }
+  return [o.x + c * x0 - s * y0, o.y + s * x0 + c * y0, o.x + c * x1 - s * y1, o.y + s * x1 + c * y1];
+}
+// separating-axis test plus reference-face clipping; contacts get a normal pointing from A to B
+function collideBoxes(A, B, out) {
+  out.length = 0;
+  const cA = Math.cos(A.a), sA = Math.sin(A.a), cB = Math.cos(B.a), sB = Math.sin(B.a);
+  const px = B.x - A.x, py = B.y - A.y;
+  const dAx = cA * px + sA * py, dAy = -sA * px + cA * py, dBx = cB * px + sB * py, dBy = -sB * px + cB * py;
+  const a11 = Math.abs(cA * cB + sA * sB), a12 = Math.abs(-cA * sB + sA * cB), a21 = Math.abs(-sA * cB + cA * sB), a22 = Math.abs(sA * sB + cA * cB);
+  const fAx = Math.abs(dAx) - A.hx - (a11 * B.hx + a12 * B.hy), fAy = Math.abs(dAy) - A.hy - (a21 * B.hx + a22 * B.hy);
+  if (fAx > 0 || fAy > 0) return 0;
+  const fBx = Math.abs(dBx) - (a11 * A.hx + a21 * A.hy) - B.hx, fBy = Math.abs(dBy) - (a12 * A.hx + a22 * A.hy) - B.hy;
+  if (fBx > 0 || fBy > 0) return 0;
+  let axis = 0, sep = fAx, nx = dAx > 0 ? cA : -cA, ny = dAx > 0 ? sA : -sA;
+  if (fAy > 0.95 * sep + 0.01 * A.hy) { axis = 1; sep = fAy; nx = dAy > 0 ? -sA : sA; ny = dAy > 0 ? cA : -cA; }
+  if (fBx > 0.95 * sep + 0.01 * B.hx) { axis = 2; sep = fBx; nx = dBx > 0 ? cB : -cB; ny = dBx > 0 ? sB : -sB; }
+  if (fBy > 0.95 * sep + 0.01 * B.hy) { axis = 3; sep = fBy; nx = dBy > 0 ? -sB : sB; ny = dBy > 0 ? cB : -cB; }
+  let fx, fy, front, sx, sy, neg, pos, inc;
+  if (axis < 2) {
+    const ref = A; fx = nx; fy = ny;
+    if (axis === 0) { front = ref.x * fx + ref.y * fy + ref.hx; sx = -sA; sy = cA; } else { front = ref.x * fx + ref.y * fy + ref.hy; sx = cA; sy = sA; }
+    const side = ref.x * sx + ref.y * sy, ext = axis === 0 ? ref.hy : ref.hx;
+    neg = -side + ext; pos = side + ext; inc = incidentEdge(B, cB, sB, fx, fy);
+  } else {
+    const ref = B; fx = -nx; fy = -ny;
+    if (axis === 2) { front = ref.x * fx + ref.y * fy + ref.hx; sx = -sB; sy = cB; } else { front = ref.x * fx + ref.y * fy + ref.hy; sx = cB; sy = sB; }
+    const side = ref.x * sx + ref.y * sy, ext = axis === 2 ? ref.hy : ref.hx;
+    neg = -side + ext; pos = side + ext; inc = incidentEdge(A, cA, sA, fx, fy);
+  }
+  if (clipSegment(CLIP_A, inc, -sx, -sy, neg) < 2) return 0;
+  if (clipSegment(CLIP_B, CLIP_A, sx, sy, pos) < 2) return 0;
+  for (let k = 0; k < 2; k++) {
+    const vx = CLIP_B[k * 2], vy = CLIP_B[k * 2 + 1], d = fx * vx + fy * vy - front;
+    if (d <= 0) out.push({ x: vx - d * fx, y: vy - d * fy, nx, ny, sep: d, pn: 0, pt: 0, mn: 0, mt: 0, bias: 0 });
+  }
+  return out.length;
+}
+function physStep(W, dt, P, impact) {
+  const list = W.bodies, inv = 1 / dt;
+  // contacts, keeping last step's impulses where a contact persists (warm start)
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    let A = list[i], B = list[j];
+    if (A.im === 0 && B.im === 0) continue;
+    if (A.id > B.id) { const t = A; A = B; B = t; }
+    const key = A.id * 4096 + B.id;
+    const r = Math.hypot(A.hx, A.hy) + Math.hypot(B.hx, B.hy);
+    if (Math.abs(A.x - B.x) > r || Math.abs(A.y - B.y) > r || !collideBoxes(A, B, CONTACTS)) { W.arbs.delete(key); continue; }
+    const old = W.arbs.get(key), cs = CONTACTS.slice();
+    if (old) for (const c of cs) {
+      const m = old.cs.find(o => Math.abs(o.x - c.x) < 1.5 && Math.abs(o.y - c.y) < 1.5);
+      if (m) { c.pn = m.pn; c.pt = m.pt; }
+    }
+    W.arbs.set(key, { A, B, cs, mu: Math.sqrt(A.mu * B.mu), fresh: !old });
+  }
+  for (const o of list) if (o.im) o.vy += P.gravity * dt;
+  for (const a of W.arbs.values()) {
+    const { A, B } = a;
+    for (const c of a.cs) {
+      const r1x = c.x - A.x, r1y = c.y - A.y, r2x = c.x - B.x, r2y = c.y - B.y;
+      const rn1 = r1x * c.nx + r1y * c.ny, rn2 = r2x * c.nx + r2y * c.ny;
+      c.mn = 1 / (A.im + B.im + A.iI * (r1x * r1x + r1y * r1y - rn1 * rn1) + B.iI * (r2x * r2x + r2y * r2y - rn2 * rn2));
+      const tx = c.ny, ty = -c.nx, rt1 = r1x * tx + r1y * ty, rt2 = r2x * tx + r2y * ty;
+      c.mt = 1 / (A.im + B.im + A.iI * (r1x * r1x + r1y * r1y - rt1 * rt1) + B.iI * (r2x * r2x + r2y * r2y - rt2 * rt2));
+      const dvx = B.vx - B.w * r2y - A.vx + A.w * r1y, dvy = B.vy + B.w * r2x - A.vy - A.w * r1x, vn = dvx * c.nx + dvy * c.ny;
+      c.bias = Math.max(-P.bias * inv * Math.min(0, c.sep + P.slop), vn < -P.bounceV ? -P.restitution * vn : 0);
+      if (a.fresh && vn < 0 && impact) { if (A.im) impact(A, B, -vn, c.x, c.y); if (B.im) impact(B, A, -vn, c.x, c.y); }
+      const Px = c.pn * c.nx + c.pt * tx, Py = c.pn * c.ny + c.pt * ty;
+      A.vx -= A.im * Px; A.vy -= A.im * Py; A.w -= A.iI * (r1x * Py - r1y * Px);
+      B.vx += B.im * Px; B.vy += B.im * Py; B.w += B.iI * (r2x * Py - r2y * Px);
+    }
+  }
+  for (let it = 0; it < P.iterations; it++) for (const a of W.arbs.values()) {
+    const { A, B } = a;
+    for (const c of a.cs) {
+      const r1x = c.x - A.x, r1y = c.y - A.y, r2x = c.x - B.x, r2y = c.y - B.y;
+      let dvx = B.vx - B.w * r2y - A.vx + A.w * r1y, dvy = B.vy + B.w * r2x - A.vy - A.w * r1x;
+      let d = c.mn * (-(dvx * c.nx + dvy * c.ny) + c.bias);
+      const p0 = c.pn; c.pn = Math.max(p0 + d, 0); d = c.pn - p0;
+      let Px = d * c.nx, Py = d * c.ny;
+      A.vx -= A.im * Px; A.vy -= A.im * Py; A.w -= A.iI * (r1x * Py - r1y * Px);
+      B.vx += B.im * Px; B.vy += B.im * Py; B.w += B.iI * (r2x * Py - r2y * Px);
+      dvx = B.vx - B.w * r2y - A.vx + A.w * r1y; dvy = B.vy + B.w * r2x - A.vy - A.w * r1x;
+      const tx = c.ny, ty = -c.nx, max = a.mu * c.pn;
+      d = c.mt * -(dvx * tx + dvy * ty);
+      const t0 = c.pt; c.pt = Math.max(-max, Math.min(max, t0 + d)); d = c.pt - t0;
+      Px = d * tx; Py = d * ty;
+      A.vx -= A.im * Px; A.vy -= A.im * Py; A.w -= A.iI * (r1x * Py - r1y * Px);
+      B.vx += B.im * Px; B.vy += B.im * Py; B.w += B.iI * (r2x * Py - r2y * Px);
+    }
+  }
+  for (const o of list) if (o.im) { o.x += o.vx * dt; o.y += o.vy * dt; o.a += o.w * dt; }
+}
 function sfxPitched(name, p) {
   if (!AU.on || !AU.ctx || AU.ctx.state !== 'running') return;
   SOUNDS[name](AU.ctx.currentTime, p * (1 + (rand() * 2 - 1) * TUNING.feel.pitchVar));
@@ -1543,6 +1795,7 @@ ENTER.walkoff = () => {
   setMsg('');
 };
 function updateWalkoff(dt) {
+  updateWorld(S.bath, dt); // the last rolls keep settling while he walks
   const W = TUNING.walkoff, d = S.dog;
   if (S.t >= W.turn && d.state !== 'walk' && d.state !== 'camera') dogSet('walk');
   if (d.state === 'walk') d.x -= TUNING.dog.walkSpeed * dt;
@@ -2019,16 +2272,36 @@ function line(g, x0, y0, x1, y1) {
   for (let i = 0; i <= n; i++) g.fillRect(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), 1, 1);
 }
 function renderTowers(g) {
-  const b = S.bath;
+  const b = S.bath, P = R2.phys;
   for (let i = 0; i < R2.towers.length; i++) {
-    const art = ART.towers[i], T = R2.towers[i];
-    const st = b ? b.towers[i] : { fallT: -1 };
-    if (st.fallT < 0) { g.drawImage(art.c, art.ox, art.oy); continue; }
-    const u = Math.min(1, st.fallT / R2.topple), ang = -(Math.PI / 2) * u * u;
-    const px = T.body[0], py = R2.floorY;
-    g.save(); g.translate(px, py); g.rotate(ang); g.drawImage(art.c, art.ox - px, art.oy - py); g.restore();
+    const art = ART.towers[i], st = b ? b.towers[i] : null;
+    if (!st || !st.bodies) { g.drawImage(art.c, art.ox, art.oy); continue; }
+    const an = st.bodies[art.anchor], [ex, ey] = handleWorld(i, an), [hx, hy] = R2.towers[i].handle;
+    // the streamer is dragged by the lever at its end and sags to the floor everywhere else
+    drawRibbon(g, st.ribbon, st.ribbonN, ex - hx, ey - hy, 0.5 * P.ribbonGravity * st.fallT * st.fallT);
+    // back column first, bottom row first, so each roll hides the rim of the one under it
+    for (const o of st.bodies) drawRot(g, ART.rollRot, o.x, o.y, o.a);
+    drawRot(g, art.lever, an.x, an.y, an.a);
   }
 }
+// paper ribbon from trail points (x,y pairs, oldest first): grey edge pass, then white sheet with perforations.
+// the far end can be dragged by (ex, ey) and the rest can sag by drop, never through the floor
+function drawRibbon(g, pts, count, ex, ey, drop) {
+  const last = Math.max(1, count - 1);
+  for (let pass = 0; pass < 2; pass++) {
+    let px = null;
+    for (let k = 0; k < count; k++) {
+      const w = (k / last) * (k / last);
+      const x = Math.round(pts[k * 2] + ex * w), y = Math.min(R2.floorY - 2, Math.round(pts[k * 2 + 1] + ey * w + drop * (1 - w)));
+      const x0 = px == null ? x : Math.min(x, px), span = px == null ? 1 : Math.abs(x - px) + 1;
+      px = x;
+      if (pass === 0) { g.fillStyle = PAL.tp.grey; g.fillRect(x0 - 1, y - 2, span + 2, 5); continue; }
+      g.fillStyle = (count - k) % 8 === 4 ? PAL.tp.shade : (count - k) % 3 ? PAL.tp.white : PAL.tp.mist;
+      g.fillRect(x0, y - 1, span, 3);
+    }
+  }
+}
+const RIBBON_TMP = new Float32Array(TUNING.round2.trailLen * 2);
 function renderBath(g) {
   g.drawImage(ART.bath, 0, 0);
   renderTowers(g);
@@ -2036,7 +2309,8 @@ function renderBath(g) {
   if (scene === 'bathroom' && b) {
     const [lx, ly] = R2.launch;
     if (b.phase === 'aim') {
-      g.drawImage(SPR.roll.n, lx - 3, ly - 3);
+      const sr = SPR.roll.n;
+      g.drawImage(sr, lx - (sr.width >> 1), ly - (sr.height >> 1));
       g.fillStyle = Y.ink;
       const a = b.angle * Math.PI / 180, vx = R2.speed * Math.cos(a), vy = -R2.speed * Math.sin(a);
       const dt = R2.guideEvery / 60;
@@ -2049,16 +2323,32 @@ function renderBath(g) {
     if (r.state !== 'none') {
       if (r.trailN > 1) {
         const n = R2.trailLen;
-        for (let k = 0; k < r.trailN; k++) {
-          const idx = ((r.trailHead - 1 - k) % n + n) % n;
-          g.fillStyle = k % 5 === 0 ? B.shade : B.paper;
-          g.fillRect(Math.round(r.trail[idx * 2]) - 1, Math.round(r.trail[idx * 2 + 1]), 2, 2);
+        if (r.caught < 0) {
+          // unroll the ring buffer, oldest first, into the shared ribbon drawer
+          const tmp = RIBBON_TMP;
+          for (let k = 0; k < r.trailN; k++) {
+            const idx = ((r.trailHead - r.trailN + k) % n + n) % n;
+            tmp[k * 2] = r.trail[idx * 2]; tmp[k * 2 + 1] = r.trail[idx * 2 + 1];
+          }
+          drawRibbon(g, tmp, r.trailN, 0, 0, 0);
         }
       }
-      if (r.state !== 'caught' && r.state !== 'rest') {
-        const spr = Math.floor(r.t * 10) % 2 ? SPR.rollSide.n : SPR.roll.n;
-        g.drawImage(spr, Math.round(r.x) - 3, Math.round(r.y) - 3);
+      const sr = SPR.roll.n, hw = sr.width >> 1, hh = sr.height >> 1;
+      if (r.state === 'flight' || r.state === 'drop') {
+        const spr = ART.rollSpin[Math.floor(r.t * R2.spin) % 4];
+        g.drawImage(spr, Math.round(r.x) - hw, Math.round(r.y) - hh);
+      } else if (r.state === 'rest' && r.caught < 0) {
+        // lands on the floor: 1px squash, a 1px bounce, then still
+        const q = r.squash > 0 ? R2.squash[R2.squash.length - r.squash] : 0;
+        const x = Math.round(r.x) - hw, y = R2.floorY - sr.height;
+        g.drawImage(sr, x - (q > 0 ? 1 : 0), y + q, sr.width + (q > 0 ? 2 : 0), sr.height - q);
       }
+    }
+    for (const p of b.bits) {
+      if (!p.on) continue;
+      g.fillStyle = p.t < R2.bitLife * 0.6 ? PAL.tp.white : PAL.tp.shade;
+      g.fillRect(Math.round(p.x), Math.round(p.y), 2, 1);
+      g.fillStyle = PAL.tp.grey; g.fillRect(Math.round(p.x), Math.round(p.y) + 1, 2, 1);
     }
   }
   if (scene === 'bathroom' || scene === 'cutscene' || scene === 'walkoff') drawDog(g);
@@ -2070,7 +2360,7 @@ function renderBathHud(g) {
     return;
   }
   const b = S.bath;
-  if (S.scene === 'bathroom' && b) for (let i = 0; i < b.rolls; i++) g.drawImage(SPR.roll.n, 6 + i * 9, 6);
+  if (S.scene === 'bathroom' && b) for (let i = 0; i < b.rolls; i++) g.drawImage(SPR.roll.n, 6 + i * (SPR.roll.n.width + 2), 6);
 }
 function renderResults(g) {
   const C = PAL.card, R = TUNING.results;
